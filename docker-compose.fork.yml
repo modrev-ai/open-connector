@@ -14,3 +14,7 @@
 services:
   connector:
     image: modrev/open-connector:fork-c0245a13
+    environment:
+      # TH-433: the transit-file limit defaults to 100 MiB, too small for a phone video picked in Google Photos
+      # (190 MB). 512 MiB. The Google Photos download buffers the whole file in memory before storing it.
+      OOMOL_CONNECT_TRANSIT_FILE_MAX_BYTES: "536870912"
