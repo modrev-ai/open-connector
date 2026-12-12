@@ -262,6 +262,43 @@ const actions: JiraActionSource[] = [
       status: status,
     }),
   ),
+  action(
+    "update_issue",
+    "write",
+    "Update fields of one Jira issue (summary, description, labels, priority, assignee) and return the issue read back from Jira. Labels replace the existing set; an empty labels array clears them. A null or empty assignee unassigns.",
+    jiraWriteScopes,
+    input(
+      {
+        issueIdOrKey: s.string({ minLength: 1, description: "Jira issue ID or key." }),
+        summary: s.string({ minLength: 1, description: "Jira issue summary." }),
+        description: adfDocument,
+        descriptionText: s.string({
+          minLength: 1,
+          description: "Plain text description converted to the connected deployment's document format.",
+        }),
+        descriptionMarkdown: s.string({
+          minLength: 1,
+          description:
+            "Simple markdown (# headings, - bullets, **bold**, `code`, paragraphs) converted to the connected deployment's document format.",
+        }),
+        labels: s.array(s.string({ minLength: 1 }), { description: "Jira labels; replaces the existing labels." }),
+        priorityId: s.string({ minLength: 1, description: "Jira priority ID." }),
+        assigneeAccountId: s.nullable(
+          s.string({
+            description:
+              "Assignee account ID for Jira Cloud or username for Jira Data Center/Server. Null or empty unassigns.",
+          }),
+        ),
+        notifyUsers: s.boolean({ description: "Whether Jira notifies watchers about the update." }),
+      },
+      ["issueIdOrKey"],
+    ),
+    object({
+      issueIdOrKey: s.string({ description: "The issue updated." }),
+      updatedFields: s.array(s.string({ description: "Jira field name sent in the update." })),
+      issue,
+    }),
+  ),
 ];
 
 export type JiraActionName =
@@ -273,7 +310,8 @@ export type JiraActionName =
   | "list_issue_comments"
   | "add_comment"
   | "list_transitions"
-  | "transition_issue";
+  | "transition_issue"
+  | "update_issue";
 
 export const jiraActions: ActionDefinition[] = actions.map((source) =>
   defineProviderAction(service, {
