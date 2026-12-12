@@ -171,4 +171,27 @@ export const confluenceActions: ActionDefinition[] = [
       page: pageSchema,
     }),
   }),
+  defineProviderAction(service, {
+    name: "update_page_partial",
+    operationType: "write",
+    description:
+      "Edit part of a Confluence page body in place without rewriting the rest: prepend or append a storage-format XHTML fragment, or replace one section found by its heading text (the heading and everything up to the next heading of the same or higher level, or the end of the body). Everything outside the edited range stays byte-identical. Fails without writing when the heading is missing or ambiguous.",
+    requiredScopes: [confluencePageWriteScope],
+    inputSchema: s.object(
+      "Input parameters for partially updating a Confluence page body.",
+      {
+        pageId: s.nonEmptyString("The Confluence page ID."),
+        mode: s.stringEnum("How to edit the page body.", ["prepend", "append", "replace_section"]),
+        content: s.nonEmptyString(
+          "Confluence storage-format XHTML fragment to insert. With replace_section it replaces the heading and its section, so include the heading element.",
+        ),
+        heading: s.nonEmptyString("Exact text of the heading whose section is replaced. Required for replace_section."),
+        versionMessage: s.nonEmptyString("A message stored with the new Confluence page version."),
+      },
+      { optional: ["heading", "versionMessage"] },
+    ),
+    outputSchema: s.object("The normalized Confluence update page response.", {
+      page: pageSchema,
+    }),
+  }),
 ];
