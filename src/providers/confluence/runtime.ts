@@ -18,6 +18,7 @@ import {
   providerUserAgent,
   requiredInputString,
 } from "../provider-runtime.ts";
+import { applyPartialPageEdit, assertPartialPageInput } from "./storage-edit.ts";
 
 export const confluenceValidationPath = "/spaces";
 export const confluenceDefaultTimeoutMs = 30_000;
@@ -146,6 +147,53 @@ export const confluenceActionHandlers: ProviderActionHandlers<"confluence", Conf
           number: optionalInteger(input.versionNumber),
           message: optionalString(input.versionMessage),
           minorEdit: optionalBoolean(input.minorEdit),
+        }),
+      }),
+    });
+    return { page: normalizePage(payload) };
+  },
+  async update_page_partial(input, context): Promise<unknown> {
+    const pageId = requiredInputString(input.pageId, "pageId");
+    const mode = requiredInputString(input.mode, "mode");
+    const content = requiredInputString(input.content, "content");
+    const heading = optionalString(input.heading);
+    // Reject a bad request before any call to Confluence, so it can never reach the PUT.
+    assertPartialPageInput(mode, content, heading);
+    const path = `/pages/${encodeURIComponent(pageId)}`;
+    const current = normalizePage(
+      await requestConfluenceJson({
+        ...context,
+        method: "GET",
+        path,
+        phase: "execute",
+        notFoundAsInvalidInput: true,
+        query: { "body-format": "storage" },
+      }),
+    );
+    const storage = optionalRecord(optionalRecord(current.body)?.storage)?.value;
+    const versionNumber = optionalRecord(current.version)?.number;
+    const title = optionalString(current.title);
+    if (typeof storage !== "string" || typeof versionNumber !== "number" || title === undefined) {
+      throw new ProviderRequestError(
+        502,
+        "Confluence page read lacks the storage body, version or title needed to edit it",
+      );
+    }
+    const edited = applyPartialPageEdit(storage, { mode, content, heading });
+    const payload = await requestConfluenceJson({
+      ...context,
+      method: "PUT",
+      path,
+      phase: "execute",
+      notFoundAsInvalidInput: true,
+      body: compactObject({
+        id: pageId,
+        status: optionalString(current.status) ?? "current",
+        title,
+        body: { representation: "storage", value: edited },
+        version: compactObject({
+          number: versionNumber + 1,
+          message: optionalString(input.versionMessage),
         }),
       }),
     });
