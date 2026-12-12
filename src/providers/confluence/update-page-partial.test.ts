@@ -105,6 +105,44 @@ describe("Confluence update_page_partial", () => {
     expect(fake.puts()[0]?.body).toMatchObject({ version: { number: 4 } });
   });
 
+  it("keep_heading keeps the heading element and replaces only the body under it", async () => {
+    const fake = fakeConfluence(original);
+    await confluenceActionHandlers.update_page_partial(
+      {
+        pageId: "14483460",
+        mode: "replace_section",
+        heading: "Alpha",
+        content: "<p>dated status</p>",
+        keep_heading: true,
+      },
+      fake.context,
+    );
+    const head = original.slice(0, original.indexOf("<p>a1"));
+    const after = original.slice(original.indexOf("<h2>Beta</h2>"));
+    expect(putValue(fake.puts())).toBe(head + "<p>dated status</p>" + after);
+    expect(putValue(fake.puts())).toContain('<h2 data-x="1">Alpha</h2>');
+  });
+
+  it("keep_heading false (or absent) still replaces the heading too", async () => {
+    const fake = fakeConfluence(original);
+    await confluenceActionHandlers.update_page_partial(
+      { pageId: "14483460", mode: "replace_section", heading: "Beta", content: "<p>x</p>", keep_heading: false },
+      fake.context,
+    );
+    expect(putValue(fake.puts())).not.toContain("Beta");
+  });
+
+  it("keep_heading with a missing heading sends no PUT", async () => {
+    const fake = fakeConfluence(original);
+    await expect(
+      confluenceActionHandlers.update_page_partial(
+        { pageId: "14483460", mode: "replace_section", heading: "Nope", content: "<p>x</p>", keep_heading: true },
+        fake.context,
+      ),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(fake.puts()).toHaveLength(0);
+  });
+
   it("ends a lower-level section at the next heading of the same or higher level", async () => {
     const fake = fakeConfluence(original);
     await confluenceActionHandlers.update_page_partial(

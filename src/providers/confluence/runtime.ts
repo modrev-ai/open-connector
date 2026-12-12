@@ -179,7 +179,12 @@ export const confluenceActionHandlers: ProviderActionHandlers<"confluence", Conf
         "Confluence page read lacks the storage body, version or title needed to edit it",
       );
     }
-    const edited = applyPartialPageEdit(storage, { mode, content, heading });
+    const edited = applyPartialPageEdit(storage, {
+      mode,
+      content,
+      heading,
+      keepHeading: optionalBoolean(input.keep_heading) === true,
+    });
     const payload = await requestConfluenceJson({
       ...context,
       method: "PUT",
