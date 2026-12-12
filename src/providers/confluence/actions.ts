@@ -186,9 +186,13 @@ export const confluenceActions: ActionDefinition[] = [
           "Confluence storage-format XHTML fragment to insert. With replace_section it replaces the heading and its section, so include the heading element.",
         ),
         heading: s.nonEmptyString("Exact text of the heading whose section is replaced. Required for replace_section."),
+        keep_heading: s.boolean({
+          description:
+            "replace_section only: keep the existing heading element and replace just the body under it (content then holds the body only, not the heading). Default false: the heading is replaced too.",
+        }),
         versionMessage: s.nonEmptyString("A message stored with the new Confluence page version."),
       },
-      { optional: ["heading", "versionMessage"] },
+      { optional: ["heading", "keep_heading", "versionMessage"] },
     ),
     outputSchema: s.object("The normalized Confluence update page response.", {
       page: pageSchema,

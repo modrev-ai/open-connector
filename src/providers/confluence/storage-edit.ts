@@ -8,6 +8,8 @@ export interface PartialPageEditInput {
   mode: string;
   content: string;
   heading?: string;
+  /** replace_section only: keep the matched heading element and replace just the body under it. */
+  keepHeading?: boolean;
 }
 
 interface HeadingSpan {
@@ -71,13 +73,14 @@ export function applyPartialPageEdit(storage: string, input: PartialPageEditInpu
 
   const target = matches[0]!;
   const end = sectionEnd(storage, headings, target);
-  if (!isBalancedFragment(storage.slice(target.start, end))) {
+  if (!isBalancedFragment(storage.slice(input.keepHeading === true ? target.end : target.start, end))) {
     throw new ProviderRequestError(
       400,
       `The section under heading "${wanted}" ends inside a Confluence structured element; edit it in Confluence. No changes were made.`,
     );
   }
-  return storage.slice(0, target.start) + input.content + storage.slice(end);
+  const from = input.keepHeading === true ? target.end : target.start;
+  return storage.slice(0, from) + input.content + storage.slice(end);
 }
 
 function findHeadings(storage: string): HeadingSpan[] {
