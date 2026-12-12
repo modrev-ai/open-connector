@@ -59,7 +59,7 @@ type JiraRequestInput = {
   fetcher: typeof fetch;
   providerMetadata?: Record<string, unknown>;
   path: string;
-  method?: "GET" | "POST";
+  method?: "GET" | "POST" | "PUT";
   query?: Record<string, string | undefined>;
   body?: Record<string, unknown>;
   notFoundAsInvalidInput?: boolean;
@@ -112,6 +112,9 @@ export const jiraActionHandlers: ProviderActionHandlers<"jira", JiraActionHandle
   },
   transition_issue(input, context) {
     return transitionIssue(input, context);
+  },
+  update_issue(input, context) {
+    return updateIssue(input, context);
   },
 };
 
@@ -630,6 +633,113 @@ async function transitionIssue(input: Record<string, unknown>, context: JiraActi
   };
 }
 
+/**
+ * Update the issue's fields, then read them back: PUT answers 204 with no body, so the reported
+ * issue is Jira's current state, not the request echoed.
+ */
+async function updateIssue(input: Record<string, unknown>, context: JiraActionContext) {
+  const issueIdOrKey = requireString(input.issueIdOrKey, "issueIdOrKey");
+  const fields = buildUpdateIssueFields(input, context.deployment);
+  if (Object.keys(fields).length === 0) {
+    throw new ProviderRequestError(400, "at least one field to update is required");
+  }
+
+  const issueRequest = {
+    accessToken: context.accessToken,
+    fetcher: context.fetcher,
+    providerMetadata: context.providerMetadata,
+    path: `/issue/${encodeURIComponent(issueIdOrKey)}`,
+    notFoundAsInvalidInput: true,
+    signal: context.signal,
+  };
+  await jiraRequest({
+    ...issueRequest,
+    method: "PUT",
+    query: { notifyUsers: optionalBoolean(input.notifyUsers)?.toString() },
+    body: { fields },
+  });
+
+  const issuePayload = await jiraJsonRequest<Record<string, unknown>>({
+    ...issueRequest,
+    query: { fields: "summary,description,labels,priority,assignee" },
+  });
+
+  return {
+    issueIdOrKey,
+    updatedFields: Object.keys(fields),
+    issue: normalizeIssue(issuePayload),
+  };
+}
+
+// Only the fields the caller sent are included; null (or empty) assignee unassigns.
+function buildUpdateIssueFields(input: Record<string, unknown>, deployment: JiraActionContext["deployment"]) {
+  const assignee = input.assigneeAccountId;
+  return compactObject({
+    summary: asOptionalString(input.summary),
+    description: buildUpdateDescription(input, deployment),
+    labels: Array.isArray(input.labels) ? readStringArray(input.labels) : undefined,
+    priority: buildOptionalIdReference(input.priorityId),
+    assignee: assignee === null || assignee === "" ? null : buildOptionalAccountReference(assignee, deployment),
+  });
+}
+
+function buildUpdateDescription(input: Record<string, unknown>, deployment: JiraActionContext["deployment"]) {
+  if (input.description !== undefined) {
+    return formatJiraDocument(normalizeLooseRecord(input.description, "description"), deployment);
+  }
+  if (input.descriptionMarkdown !== undefined) {
+    const markdown = requireString(input.descriptionMarkdown, "descriptionMarkdown");
+    return formatJiraDocument(markdownToAdfDocument(markdown), deployment);
+  }
+  return buildOptionalTextDocument(input.descriptionText, deployment);
+}
+
+/** Simple markdown: # headings, - bullets, **bold**, `code`, and paragraphs separated by lines. */
+function markdownToAdfDocument(markdown: string): Record<string, unknown> {
+  const content: Record<string, unknown>[] = [];
+  let items: Record<string, unknown>[] = [];
+  const flushList = () => {
+    if (items.length > 0) content.push({ type: "bulletList", content: items });
+    items = [];
+  };
+
+  for (const line of markdown.split("\n")) {
+    const bullet = /^- +(.*)$/u.exec(line);
+    if (bullet) {
+      items.push({ type: "listItem", content: [adfParagraph(bullet[1]!)] });
+      continue;
+    }
+    flushList();
+    const heading = /^(#{1,6}) +(.*)$/u.exec(line);
+    if (heading) {
+      content.push({ type: "heading", attrs: { level: heading[1]!.length }, content: inlineAdfNodes(heading[2]!) });
+    } else if (line.trim()) {
+      content.push(adfParagraph(line));
+    }
+  }
+  flushList();
+
+  if (content.length === 0) {
+    throw new ProviderRequestError(400, "descriptionMarkdown has no content");
+  }
+  return { type: "doc", version: 1, content };
+}
+
+function adfParagraph(text: string) {
+  return { type: "paragraph", content: inlineAdfNodes(text) };
+}
+
+function inlineAdfNodes(text: string): Record<string, unknown>[] {
+  // split() with a capture group puts the matched markup at the odd indexes.
+  return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/u).flatMap((part, index) => {
+    if (!part) return [];
+    if (index % 2 === 0) return [{ type: "text", text: part }];
+    return part.startsWith("**")
+      ? [{ type: "text", text: part.slice(2, -2), marks: [{ type: "strong" }] }]
+      : [{ type: "text", text: part.slice(1, -1), marks: [{ type: "code" }] }];
+  });
+}
+
 function buildCommentBody(rawBody: unknown, textBody: string | undefined, deployment: JiraActionContext["deployment"]) {
   if (deployment === "server") {
     const text = rawBody !== undefined ? adfToPlainText(normalizeLooseRecord(rawBody, "body")) : (textBody ?? "");
@@ -1070,7 +1180,8 @@ function appendAdfText(value: unknown, parts: string[]): void {
 
   const type = asOptionalString(record.type);
   if (type === "text") {
-    const text = asOptionalString(record.text);
+    // Not asOptionalString: it trims, which would glue marked runs together ("Some " + bold -> "Somebold").
+    const text = typeof record.text === "string" ? record.text : "";
     if (text) {
       parts.push(text);
     }

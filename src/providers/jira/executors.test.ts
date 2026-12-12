@@ -57,7 +57,7 @@ describe("Jira OAuth credential validation", () => {
  * A fake Jira records every request; each test states what was SENT, not only what came back.
  */
 
-type Sent = { method: string; path: string; body?: unknown };
+type Sent = { method: string; path: string; search: string; body?: unknown };
 
 const transitions = [
   { id: "9", name: "Work Complete", to: { id: "10002", name: "Done" } },
@@ -66,22 +66,33 @@ const transitions = [
 ];
 
 function fakeJira(
-  opts: { landed?: string; refusePost?: { status: number; body: unknown }; list?: typeof transitions } = {},
+  opts: {
+    landed?: string;
+    refusePost?: { status: number; body: unknown };
+    refusePut?: { status: number; body: unknown };
+    issueFields?: Record<string, unknown>;
+    list?: typeof transitions;
+  } = {},
 ) {
   const sent: Sent[] = [];
   const fetcher = (async (url: string | URL, init?: RequestInit) => {
     const u = new URL(url.toString());
-    const path = u.pathname.replace(/^\/ex\/jira\/[^/]+\/rest\/api\/3/, "");
+    const path = u.pathname.replace(/^(\/ex\/jira\/[^/]+)?\/rest\/api\/[23]/, "");
     const method = init?.method ?? "GET";
-    sent.push({ method, path, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    sent.push({ method, path, search: u.search, body: init?.body ? JSON.parse(String(init.body)) : undefined });
     if (path === "/issue/PROJ-1/transitions" && method === "GET")
       return Response.json({ transitions: opts.list ?? transitions });
     if (path === "/issue/PROJ-1/transitions" && method === "POST") {
       if (opts.refusePost) return Response.json(opts.refusePost.body, { status: opts.refusePost.status });
       return new Response(null, { status: 204 });
     }
+    if (path === "/issue/PROJ-1" && method === "PUT") {
+      if (opts.refusePut) return Response.json(opts.refusePut.body, { status: opts.refusePut.status });
+      return new Response(null, { status: 204 });
+    }
     if (path === "/issue/PROJ-1" && method === "GET") {
-      return Response.json({ id: "1", key: "PROJ-1", fields: { status: { id: "99", name: opts.landed ?? "Done" } } });
+      const status = { id: "99", name: opts.landed ?? "Done" };
+      return Response.json({ id: "1", key: "PROJ-1", fields: { status, ...opts.issueFields } });
     }
     return Response.json({ errorMessages: [`unexpected ${method} ${path}`] }, { status: 404 });
   }) as typeof fetch;
@@ -156,5 +167,127 @@ describe("jira.transition_issue", () => {
       /transitionId or transitionName is required/,
     );
     expect(sent).toEqual([]);
+  });
+});
+
+describe("jira.update_issue", () => {
+  type Updated = { issueIdOrKey: string; updatedFields: string[]; issue: { summary: string; labels: string[] } };
+
+  it("sends only the fields given in Jira's shapes, then reports the issue read back, not the request", async () => {
+    // Jira's read-back differs from the request on purpose: the reply must carry what Jira holds now.
+    const { sent, context } = fakeJira({
+      issueFields: { summary: "Server-side title", labels: ["a"], priority: { id: "2", name: "High" } },
+    });
+    const out = (await jiraActionHandlers.update_issue(
+      { issueIdOrKey: "PROJ-1", summary: "New title", labels: ["a"], priorityId: "2", assigneeAccountId: "acc-1" },
+      context,
+    )) as Updated;
+    expect(sent[0]).toMatchObject({
+      method: "PUT",
+      path: "/issue/PROJ-1",
+      body: {
+        fields: { summary: "New title", labels: ["a"], priority: { id: "2" }, assignee: { accountId: "acc-1" } },
+      },
+    });
+    expect(out.updatedFields).toEqual(["summary", "labels", "priority", "assignee"]);
+    expect(sent.at(-1)).toMatchObject({ method: "GET", path: "/issue/PROJ-1" });
+    expect(out.issue.summary).toBe("Server-side title");
+    expect(out.issue.labels).toEqual(["a"]);
+  });
+
+  it("converts markdown headings, bullets, bold and code to ADF, and plain text to a Cloud ADF paragraph", async () => {
+    const md = fakeJira();
+    await jiraActionHandlers.update_issue(
+      { issueIdOrKey: "PROJ-1", descriptionMarkdown: "# Plan\nSome **bold** and `code`\n\n- one\n- two" },
+      md.context,
+    );
+    const para = (text: string) => ({ type: "paragraph", content: [{ type: "text", text }] });
+    expect(md.sent[0]?.body).toEqual({
+      fields: {
+        description: {
+          type: "doc",
+          version: 1,
+          content: [
+            { type: "heading", attrs: { level: 1 }, content: [{ type: "text", text: "Plan" }] },
+            {
+              type: "paragraph",
+              content: [
+                { type: "text", text: "Some " },
+                { type: "text", text: "bold", marks: [{ type: "strong" }] },
+                { type: "text", text: " and " },
+                { type: "text", text: "code", marks: [{ type: "code" }] },
+              ],
+            },
+            {
+              type: "bulletList",
+              content: [
+                { type: "listItem", content: [para("one")] },
+                { type: "listItem", content: [para("two")] },
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    const text = fakeJira();
+    await jiraActionHandlers.update_issue({ issueIdOrKey: "PROJ-1", descriptionText: "Line one" }, text.context);
+    expect(text.sent[0]?.body).toEqual({
+      fields: { description: { type: "doc", version: 1, content: [para("Line one")] } },
+    });
+  });
+
+  it("on Data Center sends the description as plain text and the assignee as a name", async () => {
+    const { sent, context } = fakeJira();
+    await jiraActionHandlers.update_issue(
+      { issueIdOrKey: "PROJ-1", descriptionMarkdown: "Hello **x**", assigneeAccountId: "jdoe" },
+      { ...context, deployment: "server", providerMetadata: { apiBaseUrl: "https://jira.example.com/rest/api/2" } },
+    );
+    expect(sent[0]).toMatchObject({
+      method: "PUT",
+      path: "/issue/PROJ-1",
+      body: { fields: { description: "Hello x", assignee: { name: "jdoe" } } },
+    });
+  });
+
+  it("unassigns on null or empty assignee, and an empty labels array clears the labels", async () => {
+    for (const assigneeAccountId of [null, ""]) {
+      const { sent, context } = fakeJira();
+      await jiraActionHandlers.update_issue({ issueIdOrKey: "PROJ-1", assigneeAccountId }, context);
+      expect(sent[0]?.body).toEqual({ fields: { assignee: null } });
+    }
+    const cleared = fakeJira();
+    await jiraActionHandlers.update_issue({ issueIdOrKey: "PROJ-1", labels: [] }, cleared.context);
+    expect(cleared.sent[0]?.body).toEqual({ fields: { labels: [] } });
+  });
+
+  it("refuses an update with no field to change, and sends nothing", async () => {
+    const { sent, context } = fakeJira();
+    await expect(jiraActionHandlers.update_issue({ issueIdOrKey: "PROJ-1" }, context)).rejects.toThrow(
+      /at least one field to update is required/,
+    );
+    expect(sent).toEqual([]);
+  });
+
+  it("passes notifyUsers as a query parameter only when given", async () => {
+    const quiet = fakeJira();
+    await jiraActionHandlers.update_issue({ issueIdOrKey: "PROJ-1", summary: "x", notifyUsers: false }, quiet.context);
+    expect(quiet.sent[0]?.search).toBe("?notifyUsers=false");
+
+    const plain = fakeJira();
+    await jiraActionHandlers.update_issue({ issueIdOrKey: "PROJ-1", summary: "x" }, plain.context);
+    expect(plain.sent[0]?.search).toBe("");
+  });
+
+  it("maps Jira's 404 to a 400 invalid-input error", async () => {
+    const { context } = fakeJira({
+      refusePut: {
+        status: 404,
+        body: { errorMessages: ["Issue does not exist or you do not have permission to see it."] },
+      },
+    });
+    const refused = jiraActionHandlers.update_issue({ issueIdOrKey: "PROJ-1", summary: "x" }, context);
+    await expect(refused).rejects.toBeInstanceOf(ProviderRequestError);
+    await expect(refused).rejects.toMatchObject({ status: 400, message: expect.stringContaining("does not exist") });
   });
 });
